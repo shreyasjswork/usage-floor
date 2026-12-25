@@ -28,7 +28,8 @@ from usage_floor.paths import Paths
 
 SCOPES = ("orchestration:read", "orchestration:operate")
 ACTIVE_RUNS_SQL = (
-    "select run_id, thread_id, status, provider_instance_id from orchestration_v2_projection_runs "
+    "select run_id, thread_id, status, provider_instance_id, "
+    "json_extract(payload_json, '$.modelSelection.model') from orchestration_v2_projection_runs "
     "where status in ('running', 'starting', 'preparing', 'waiting')"
 )
 MAX_FRAME = 32 * 1024 * 1024
@@ -58,8 +59,11 @@ class T3Client:
     # -- lifecycle ---------------------------------------------------------------------------
 
     def _cli(self, *args: str) -> str:
+        argv = [self.paths.t3_cli, *args]
+        if sys.platform == "win32" and self.paths.t3_cli.lower().endswith((".cmd", ".bat")):
+            argv = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", *argv]
         result = subprocess.run(  # noqa: S603 -- fixed executable, explicit argv, no shell
-            [self.paths.t3_cli, *args],
+            argv,
             capture_output=True,
             encoding="utf-8",
             check=False,
@@ -246,4 +250,4 @@ def active_runs(state_db: Path) -> list[dict[str, Any]]:
     uri = state_db.resolve().as_uri() + "?mode=ro"
     with sqlite3.connect(uri, uri=True, timeout=5) as db:
         rows = db.execute(ACTIVE_RUNS_SQL).fetchall()
-    return [{"runId": r[0], "threadId": r[1], "status": r[2], "instanceId": r[3]} for r in rows]
+    return [{"runId": r[0], "threadId": r[1], "status": r[2], "instanceId": r[3], "model": r[4]} for r in rows]

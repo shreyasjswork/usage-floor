@@ -30,6 +30,7 @@ def plans_from_server_config(config: dict[str, Any]) -> list[Plan]:
             if isinstance(w.get("usedPercent"), (int, float))
         ]
         plans.append({
+            "driver": provider.get("driver"),
             "instanceId": provider.get("instanceId"),
             "name": provider.get("displayName") or provider.get("instanceId"),
             "plan": auth.get("label") or auth.get("type") or "",
@@ -69,6 +70,10 @@ def breaches(plan: Plan, floors: dict[str, float], now: float | None = None) -> 
     return hits
 
 
+def effective_floors(config: dict[str, Any], plan: Plan) -> dict[str, float]:
+    return config.get("plans", {}).get(plan["instanceId"], {}).get("floors", {})
+
+
 def compute_blocked(config: dict[str, Any], previous: dict[str, Any], plans: dict[str, Plan],
                     now: float | None = None) -> dict[str, Any]:
     """Plans currently below a floor, keeping the time each block began."""
@@ -76,10 +81,15 @@ def compute_blocked(config: dict[str, Any], previous: dict[str, Any], plans: dic
         return {}
     moment = time.time() if now is None else now
     blocked = {}
-    for instance, entry in config.get("plans", {}).items():
-        hits = breaches(plans[instance], entry.get("floors", {}), moment) if instance in plans else []
+    for instance, plan in plans.items():
+        floors = effective_floors(config, plan)
+        hits = breaches(plan, floors, moment)
         if hits:
             blocked[instance] = {"since": previous.get(instance, {}).get("since", moment), "hits": hits}
+            if plan.get("driver") == "antigravity" and not breaches(
+                plan, {k: v for k, v in floors.items() if k != "gemini-weekly"}, moment
+            ):
+                blocked[instance]["geminiOnly"] = True
     return blocked
 
 
@@ -91,7 +101,7 @@ def plan_actions(runs: list[Run], blocked: dict[str, Any], threads: dict[str, An
     actions: list[tuple[str, Run]] = []
     for run in runs:
         block = blocked.get(run["instanceId"])
-        if not block:
+        if not block or (block.get("geminiOnly") and not (run.get("model") or "").lower().startswith("gemini")):
             continue
         seen = threads.get(run["threadId"], {})
         if seen.get("runId") != run["runId"]:

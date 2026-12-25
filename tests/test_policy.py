@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
-from usage_floor import policy
+from usage_floor import menu, policy
+from usage_floor.paths import Paths
 
 NOW = 1_800_000_000.0
 
@@ -97,3 +98,27 @@ class TestServerConfig:
         assert "Personal (ChatGPT Pro)" in text
         assert "75.0% left (floor 80%)" in text
         assert "Within 10 minutes" in text
+
+def test_bulk_gemini_weekly(tmp_path, monkeypatch):
+    paths = Paths(tmp_path, tmp_path, "t3")
+    config = {"plans": {}}
+    agy = dict(plan(51, window_id="gemini-weekly"), driver="antigravity", instanceId="custom")
+    plans = {"custom": agy, "codex": plan(90, window_id="gemini-weekly")}
+    monkeypatch.setattr(menu, "_ask", lambda _: "50")
+    menu._bulk_gemini(paths, list(plans.values()), config)
+    assert list(config["plans"]) == ["custom"]
+    assert not policy.effective_floors(config, dict(agy, instanceId="future"))
+    blocks = policy.compute_blocked(config, {}, plans, NOW)
+    assert list(blocks) == ["custom"]
+    run = dict(RUN, instanceId="custom", model="gemini-4-hydrogen")
+    runs = [run, dict(run, model="claude"), dict(run, model="gpt-6")]
+    assert policy.plan_actions(runs, blocks, {}, 10, NOW) == [("warn", run)]
+    for key in ["3p-weekly", "gemini-5h"]:
+        alt = {"custom": dict(agy, windows=plan(99, window_id=key)["windows"])}
+        assert not policy.compute_blocked(config, {}, alt, NOW)
+    agy["windows"][0]["usedPercent"] = 50
+    assert not policy.compute_blocked(config, {}, plans, NOW)
+    config["plans"]["custom"]["floors"]["gemini-weekly"] = 0
+    assert not policy.compute_blocked(config, {}, plans, NOW)
+    config["plans"]["custom"]["floors"]["gemini-weekly"] = 65
+    assert policy.effective_floors(config, agy)["gemini-weekly"] == 65

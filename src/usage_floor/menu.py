@@ -28,8 +28,10 @@ def _show(paths: Paths, plans: list[policy.Plan], config: dict[str, Any], state:
     )
     print(RULE)
     for number, plan in enumerate(plans, 1):
-        floors = config["plans"].get(plan["instanceId"], {}).get("floors", {})
+        floors = policy.effective_floors(config, plan)
         parked = "  ** PARKED **" if plan["instanceId"] in state.get("blocked", {}) else ""
+        if state.get("blocked", {}).get(plan["instanceId"], {}).get("geminiOnly"):
+            parked = "  ** GEMINI PARKED **"
         print(f"{number:>2}. {plan['name']}  [{plan['plan'] or 'no plan info'}]{parked}")
         if not plan["windows"]:
             print("      (T3 reports no usage windows for this plan; a floor cannot be enforced)")
@@ -84,6 +86,38 @@ def _set_floor(paths: Paths, plans: list[policy.Plan], config: dict[str, Any]) -
     print(f"Saved: {plan['name']} keeps {floor:g}% unused on {', '.join(w['label'] for w in windows)}.")
 
 
+def _bulk_gemini(paths: Paths, plans: list[policy.Plan], config: dict[str, Any]) -> None:
+    targets = [plan for plan in plans if plan.get("driver") == "antigravity"
+               and any(w["id"] == "gemini-weekly" for w in plan["windows"])]
+    if not targets:
+        print("No Gemini weekly windows available.")
+        return
+    print("Overwrite Gemini weekly floors once for " + ", ".join(plan["name"] for plan in targets))
+    raw = _ask("Weekly reserve (0-100, off to remove, Enter cancels): ")
+    if raw.lower() == "off":
+        value = None
+    elif raw:
+        try:
+            value = float(raw)
+            if not 0 <= value <= 100:
+                raise ValueError
+        except ValueError:
+            print("Use 0 to 100 or off.")
+            return
+    else:
+        return
+    for plan in targets:
+        key = plan["instanceId"]
+        if value is None:
+            config["plans"].get(key, {}).get("floors", {}).pop("gemini-weekly", None)
+        else:
+            entry = config["plans"].setdefault(key, {"name": plan["name"], "plan": plan["plan"], "floors": {}})
+            entry["floors"]["gemini-weekly"] = value
+    store.save(paths.config, config)
+    store.log(paths.events, "bulk-gemini-weekly", floor=value, instances=[t["instanceId"] for t in targets])
+    print("Saved. You can now change each plan independently.")
+
+
 def _remove_floor(paths: Paths, plans: list[policy.Plan], config: dict[str, Any]) -> None:
     plan = _pick_plan(plans)
     if plan and config["plans"].pop(plan["instanceId"], None) is not None:
@@ -108,6 +142,7 @@ def run(paths: Paths) -> None:
         print(" 4  Start supervisor   5  Stop supervisor            6  Start at sign-in on/off")
         grace = config.get("graceMinutes", 10)
         print(f" 7  Enforcement on/off (keeps floors)   8  Grace minutes (now {grace})   0  Exit")
+        print(" 9  Set Gemini Weekly Floors in Bulk (One Time)")
         choice = _ask("> ")
         if choice == "0":
             return
@@ -125,6 +160,8 @@ def run(paths: Paths) -> None:
             config["enabled"] = not config.get("enabled", True)
             store.save(paths.config, config)
             print("Enforcement " + ("on." if config["enabled"] else "off. Floors are kept."))
+        elif choice == "9":
+            _bulk_gemini(paths, plans, config)
         elif choice == "8":
             minutes = _ask("Minutes agents get to save their work before an interrupt: ")
             if minutes.isdigit():
